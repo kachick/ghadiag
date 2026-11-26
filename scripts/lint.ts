@@ -1,6 +1,5 @@
-#!/usr/bin/env -S pnpm exec tsx
 import { spawn } from 'node:child_process';
-import { rmSync, statSync } from 'node:fs';
+import { statSync } from 'node:fs';
 
 const typosTargets = ['.'];
 for (const target of ['.github', '.vscode']) {
@@ -12,8 +11,6 @@ for (const target of ['.github', '.vscode']) {
     // Directory does not exist
   }
 }
-
-rmSync('ghadiag', { force: true });
 
 function run(command: string, args: string[]): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -28,8 +25,6 @@ function run(command: string, args: string[]): Promise<void> {
     proc.on('error', reject);
   });
 }
-
-await run('dprint', ['fmt']);
 
 await Promise.all([
   run('dprint', ['check']),

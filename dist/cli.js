@@ -8555,8 +8555,11 @@ function actionIdentifier(ref) {
 
 // src/metadata.ts
 var import_yaml = __toESM(require_dist(), 1);
+function encodePathSegments(path) {
+  return path.split("/").filter((segment) => segment.length > 0).map((segment) => encodeURIComponent(segment)).join("/");
+}
 function createFileProvider(options = {}) {
-  const { cwd = process.cwd(), token, customFetch = fetch } = options;
+  const { cwd = process.cwd(), token, offline = false, customFetch = fetch } = options;
   const cache = /* @__PURE__ */ new Map();
   return {
     async getFileContent(ref) {
@@ -8572,6 +8575,9 @@ function createFileProvider(options = {}) {
         }
         return promise2;
       }
+      if (offline) {
+        throw new Error("Remote workflow fetching is disabled in offline mode");
+      }
       const key = `${ref.owner}/${ref.repository}/${ref.path}@${ref.version}`;
       let promise = cache.get(key);
       if (!promise) {
@@ -8583,10 +8589,10 @@ function createFileProvider(options = {}) {
   };
 }
 async function fetchRemoteWorkflowFile(ref, token, fetchFn = fetch) {
-  const encodedPath = ref.path.split("/").filter((segment) => segment.length > 0).map((segment) => encodeURIComponent(segment)).join("/");
+  const encodedPath = encodePathSegments(ref.path);
   const url = `https://api.github.com/repos/${encodeURIComponent(ref.owner)}/${encodeURIComponent(ref.repository)}/contents/${encodedPath}?ref=${encodeURIComponent(ref.version)}`;
   const headers = {
-    Accept: "application/vnd.github.raw+yaml",
+    Accept: "application/vnd.github.raw+json",
     "User-Agent": `ghadiag/${package_default.version}`,
     "X-GitHub-Api-Version": "2022-11-28"
   };
@@ -8620,9 +8626,10 @@ function createActionsMetadataProvider(options = {}) {
 }
 async function fetchManifest(action, manifestFilename, token, fetchFn = fetch) {
   const manifestPath = action.path ? `${action.path}/${manifestFilename}` : manifestFilename;
-  const url = `https://api.github.com/repos/${action.owner}/${action.name}/contents/${manifestPath}?ref=${encodeURIComponent(action.ref)}`;
+  const encodedPath = encodePathSegments(manifestPath);
+  const url = `https://api.github.com/repos/${encodeURIComponent(action.owner)}/${encodeURIComponent(action.name)}/contents/${encodedPath}?ref=${encodeURIComponent(action.ref)}`;
   const headers = {
-    Accept: "application/vnd.github.raw+yaml",
+    Accept: "application/vnd.github.raw+json",
     "User-Agent": `ghadiag/${package_default.version}`,
     "X-GitHub-Api-Version": "2022-11-28"
   };
@@ -8634,7 +8641,7 @@ async function fetchManifest(action, manifestFilename, token, fetchFn = fetch) {
     if (response.status === 200) {
       const text = await response.text();
       const parsed = (0, import_yaml.parse)(text);
-      if (parsed && typeof parsed === "object") {
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
         return { notFound: false, metadata: parsed };
       }
       return { notFound: false };
@@ -8660,7 +8667,7 @@ async function fetchMetadataForAction(action, token, fetchFn = fetch) {
 }
 
 // src/validator.ts
-import { readFileSync } from "node:fs";
+import { readFile as readFile2 } from "node:fs/promises";
 import { resolve as resolve2 } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -18993,17 +19000,19 @@ function parseWorkflowFileReference(ref) {
   if (ref.startsWith("./") || ref.startsWith("$/")) {
     return { path: ref.substring(2) };
   }
-  const atIndex = ref.indexOf("@");
-  if (atIndex === -1) {
+  const atSegments = ref.split("@");
+  if (atSegments.length !== 2) {
     return void 0;
   }
-  const remotePath = ref.substring(0, atIndex);
-  const version = ref.substring(atIndex + 1);
+  const [remotePath, version] = atSegments;
+  if (!remotePath || !version) {
+    return void 0;
+  }
   const segments = remotePath.split("/").filter((s) => s.length > 0);
   const owner = segments[0];
   const repository = segments[1];
   const pathSegments = segments.slice(2);
-  if (!owner || !repository || pathSegments.length === 0 || !version) {
+  if (!owner || !repository || pathSegments.length === 0) {
     return void 0;
   }
   const filePath = pathSegments.join("/");
@@ -19017,14 +19026,13 @@ function parseWorkflowFileReference(ref) {
     version
   };
 }
-function collectRequiredPermissions(node, lineCounter) {
+function collectRequiredPermissions(node) {
   const entries = [];
   if ((0, import_yaml4.isScalar)(node)) {
-    const r = extractRange(lineCounter, node.range);
     if (node.value === "read-all") {
-      entries.push({ scope: "*", level: "read", ...r });
+      entries.push({ scope: "*", level: "read" });
     } else if (node.value === "write-all") {
-      entries.push({ scope: "*", level: "write", ...r });
+      entries.push({ scope: "*", level: "write" });
     }
     return entries;
   }
@@ -19033,8 +19041,7 @@ function collectRequiredPermissions(node, lineCounter) {
       if ((0, import_yaml4.isScalar)(item.key) && typeof item.key.value === "string" && (0, import_yaml4.isScalar)(item.value)) {
         const level = parsePermissionLevel(item.value.value);
         if (level && level !== "none") {
-          const r = extractRange(lineCounter, item.key.range);
-          entries.push({ scope: item.key.value, level, ...r });
+          entries.push({ scope: item.key.value, level });
         }
       }
     }
@@ -19109,7 +19116,7 @@ async function validatePermissions(filePath, content, fileProvider) {
         );
       }
     }
-    if (jobPerms && getEffectiveLevel(jobPerms, "contents") === "none" && (0, import_yaml4.isSeq)(stepsNode)) {
+    if (effectiveCallerPerms && getEffectiveLevel(effectiveCallerPerms, "contents") === "none" && (0, import_yaml4.isSeq)(stepsNode)) {
       for (const step of stepsNode.items) {
         if (!(0, import_yaml4.isMap)(step)) {
           continue;
@@ -19132,11 +19139,11 @@ async function validatePermissions(filePath, content, fileProvider) {
             }
           }
         }
-        if (stepUses?.startsWith("actions/checkout@") && !hasCustomToken) {
+        if (stepUses?.toLowerCase().startsWith("actions/checkout@") && !hasCustomToken) {
           const r = extractRange(lineCounter, stepUsesRange);
           diagnostics.push({
             filePath,
-            message: "Step uses 'actions/checkout' without a custom token, but job permissions restrict 'contents' to 'none'. Add 'contents: read' to job permissions.",
+            message: "Step uses 'actions/checkout' without a custom token, but effective permissions restrict 'contents' to 'none'. Add 'contents: read' to permissions.",
             ...r,
             severity: "error",
             code: "insufficient-job-permissions"
@@ -19153,8 +19160,7 @@ async function validatePermissions(filePath, content, fileProvider) {
 }
 function checkCalledWorkflowPermissions(callerFilePath, usesValue, jobKeyRange, callerPerms, calledContent) {
   const diagnostics = [];
-  const calledLineCounter = new import_yaml4.LineCounter();
-  const calledDoc = (0, import_yaml4.parseDocument)(calledContent, { lineCounter: calledLineCounter });
+  const calledDoc = (0, import_yaml4.parseDocument)(calledContent);
   if (!(0, import_yaml4.isMap)(calledDoc.contents)) {
     return diagnostics;
   }
@@ -19164,7 +19170,7 @@ function checkCalledWorkflowPermissions(callerFilePath, usesValue, jobKeyRange, 
       continue;
     }
     if (item.key.value === "permissions") {
-      requiredEntries.push(...collectRequiredPermissions(item.value, calledLineCounter));
+      requiredEntries.push(...collectRequiredPermissions(item.value));
     } else if (item.key.value === "jobs" && (0, import_yaml4.isMap)(item.value)) {
       for (const calledJob of item.value.items) {
         if (!(0, import_yaml4.isMap)(calledJob.value)) {
@@ -19172,7 +19178,7 @@ function checkCalledWorkflowPermissions(callerFilePath, usesValue, jobKeyRange, 
         }
         for (const prop of calledJob.value.items) {
           if ((0, import_yaml4.isScalar)(prop.key) && prop.key.value === "permissions") {
-            requiredEntries.push(...collectRequiredPermissions(prop.value, calledLineCounter));
+            requiredEntries.push(...collectRequiredPermissions(prop.value));
           }
         }
       }
@@ -19230,7 +19236,7 @@ function mapSeverity(severity) {
   }
 }
 async function validateFile(filePath, options = {}) {
-  const content = readFileSync(filePath, "utf8");
+  const content = await readFile2(filePath, "utf8");
   return validateContent(filePath, content, options);
 }
 async function validateContent(filePath, content, options = {}) {
@@ -19247,19 +19253,23 @@ async function validateContent(filePath, content, options = {}) {
   const diagnostics = rawDiagnostics.map((diag) => {
     const rawMessage = diag.message;
     const message = typeof rawMessage === "string" ? rawMessage : rawMessage.value;
-    return {
+    const formatted = {
       filePath,
       message,
       line: diag.range.start.line + 1,
       column: diag.range.start.character + 1,
       endLine: diag.range.end.line + 1,
       endColumn: diag.range.end.character + 1,
-      severity: mapSeverity(diag.severity),
-      code: diag.code
+      severity: mapSeverity(diag.severity)
     };
+    if (diag.code !== void 0) {
+      formatted.code = diag.code;
+    }
+    return formatted;
   });
   if (!isActionDocument(uri)) {
-    const permissionDiagnostics = await validatePermissions(filePath, content, fileProvider);
+    const permissionsFileProvider = fileProvider ?? createFileProvider({ offline: true });
+    const permissionDiagnostics = await validatePermissions(filePath, content, permissionsFileProvider);
     diagnostics.push(...permissionDiagnostics);
   }
   const hasErrors = diagnostics.some((d) => d.severity === "error");
@@ -19270,8 +19280,7 @@ async function validateContent(filePath, content, options = {}) {
   };
 }
 function formatHuman(diagnostic) {
-  const severityTag = diagnostic.severity === "error" ? "error" : diagnostic.severity;
-  return `${diagnostic.filePath}:${diagnostic.line}:${diagnostic.column}: [${severityTag}] ${diagnostic.message}`;
+  return `${diagnostic.filePath}:${diagnostic.line}:${diagnostic.column}: [${diagnostic.severity}] ${diagnostic.message}`;
 }
 
 // src/cli.ts
@@ -19329,26 +19338,35 @@ function findDefaultFiles(cwd = process.cwd()) {
   return result.toSorted();
 }
 async function main() {
-  const { values, positionals } = parseArgs({
-    args: process.argv.slice(2),
-    options: {
-      format: {
-        type: "string"
+  let values;
+  let positionals;
+  try {
+    ({ values, positionals } = parseArgs({
+      args: process.argv.slice(2),
+      options: {
+        format: {
+          type: "string"
+        },
+        offline: {
+          type: "boolean"
+        },
+        help: {
+          type: "boolean",
+          short: "h"
+        },
+        version: {
+          type: "boolean",
+          short: "v"
+        }
       },
-      offline: {
-        type: "boolean"
-      },
-      help: {
-        type: "boolean",
-        short: "h"
-      },
-      version: {
-        type: "boolean",
-        short: "v"
-      }
-    },
-    allowPositionals: true
-  });
+      allowPositionals: true
+    }));
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(`Error: ${message}
+Run 'ghadiag --help' for usage.`);
+    process.exit(1);
+  }
   if (values.help) {
     console.log(HELP_TEXT);
     process.exit(0);
@@ -19366,7 +19384,11 @@ async function main() {
   if (targetFiles.length === 0) {
     targetFiles = findDefaultFiles();
     if (targetFiles.length === 0) {
-      console.log("No workflow or action files found to validate.");
+      if (format2 === "json") {
+        console.log("[]");
+      } else {
+        console.log("No workflow or action files found to validate.");
+      }
       process.exit(0);
     }
   }
@@ -19406,8 +19428,10 @@ async function main() {
   );
   let totalErrors = 0;
   let totalWarnings = 0;
+  let totalDiagnostics = 0;
   for (const result of results) {
     for (const diag of result.diagnostics) {
+      totalDiagnostics++;
       if (diag.severity === "error") {
         totalErrors++;
       } else if (diag.severity === "warning") {
@@ -19421,7 +19445,7 @@ async function main() {
   if (format2 === "json") {
     console.log(JSON.stringify(results, null, 2));
   } else if (format2 === "human") {
-    const prefix = totalErrors > 0 || totalWarnings > 0 ? "\n" : "";
+    const prefix = totalDiagnostics > 0 ? "\n" : "";
     console.log(
       `${prefix}Validated ${targetFiles.length} file(s): ${totalErrors} error(s), ${totalWarnings} warning(s)`
     );

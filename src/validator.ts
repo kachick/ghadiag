@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { ActionsMetadataProvider, ValidationConfig } from '@actions/languageservice';
@@ -54,7 +54,7 @@ function mapSeverity(severity?: number): DiagnosticSeverity {
  * Validates a GitHub Actions workflow or action file.
  */
 export async function validateFile(filePath: string, options: ValidationOptions = {}): Promise<ValidationResult> {
-  const content = readFileSync(filePath, 'utf8');
+  const content = await readFile(filePath, 'utf8');
   return validateContent(filePath, content, options);
 }
 
@@ -74,6 +74,8 @@ export async function validateContent(
     ? undefined
     : (options.actionsMetadataProvider ?? createActionsMetadataProvider({ token: options.token }));
 
+  // Do not pass a fileProvider to @actions/languageservice in offline mode;
+  // otherwise remote reusable workflow calls fail with "Unable to find reusable workflow".
   const fileProvider = options.fileProvider
     ?? (options.offline ? undefined : createFileProvider({ token: options.token }));
 
@@ -87,7 +89,7 @@ export async function validateContent(
   const diagnostics: FormattedDiagnostic[] = rawDiagnostics.map((diag) => {
     const rawMessage = diag.message;
     const message = typeof rawMessage === 'string' ? rawMessage : rawMessage.value;
-    return {
+    const formatted: FormattedDiagnostic = {
       filePath,
       message,
       line: diag.range.start.line + 1,
@@ -95,12 +97,18 @@ export async function validateContent(
       endLine: diag.range.end.line + 1,
       endColumn: diag.range.end.character + 1,
       severity: mapSeverity(diag.severity),
-      code: diag.code,
     };
+    if (diag.code !== undefined) {
+      formatted.code = diag.code;
+    }
+    return formatted;
   });
 
   if (!isActionDocument(uri)) {
-    const permissionDiagnostics = await validatePermissions(filePath, content, fileProvider);
+    // Offline permission checks still resolve local reusable workflows on disk
+    // while safely skipping remote references.
+    const permissionsFileProvider = fileProvider ?? createFileProvider({ offline: true });
+    const permissionDiagnostics = await validatePermissions(filePath, content, permissionsFileProvider);
     diagnostics.push(...permissionDiagnostics);
   }
 
@@ -117,6 +125,5 @@ export async function validateContent(
  * Formats a diagnostic as a human-readable string.
  */
 export function formatHuman(diagnostic: FormattedDiagnostic): string {
-  const severityTag = diagnostic.severity === 'error' ? 'error' : diagnostic.severity;
-  return `${diagnostic.filePath}:${diagnostic.line}:${diagnostic.column}: [${severityTag}] ${diagnostic.message}`;
+  return `${diagnostic.filePath}:${diagnostic.line}:${diagnostic.column}: [${diagnostic.severity}] ${diagnostic.message}`;
 }

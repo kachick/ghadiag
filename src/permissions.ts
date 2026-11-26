@@ -18,10 +18,6 @@ interface ResolvedPermissions {
 interface RequiredPermissionEntry {
   scope: string;
   level: PermissionLevel;
-  line: number;
-  column: number;
-  endLine: number;
-  endColumn: number;
 }
 
 function parsePermissionLevel(value: unknown): PermissionLevel | undefined {
@@ -93,17 +89,19 @@ function parseWorkflowFileReference(ref: string): FileReference | undefined {
   if (ref.startsWith('./') || ref.startsWith('$/')) {
     return { path: ref.substring(2) };
   }
-  const atIndex = ref.indexOf('@');
-  if (atIndex === -1) {
+  const atSegments = ref.split('@');
+  if (atSegments.length !== 2) {
     return undefined;
   }
-  const remotePath = ref.substring(0, atIndex);
-  const version = ref.substring(atIndex + 1);
+  const [remotePath, version] = atSegments;
+  if (!remotePath || !version) {
+    return undefined;
+  }
   const segments = remotePath.split('/').filter((s) => s.length > 0);
   const owner = segments[0];
   const repository = segments[1];
   const pathSegments = segments.slice(2);
-  if (!owner || !repository || pathSegments.length === 0 || !version) {
+  if (!owner || !repository || pathSegments.length === 0) {
     return undefined;
   }
   const filePath = pathSegments.join('/');
@@ -118,17 +116,13 @@ function parseWorkflowFileReference(ref: string): FileReference | undefined {
   };
 }
 
-function collectRequiredPermissions(
-  node: unknown,
-  lineCounter: LineCounter,
-): RequiredPermissionEntry[] {
+function collectRequiredPermissions(node: unknown): RequiredPermissionEntry[] {
   const entries: RequiredPermissionEntry[] = [];
   if (isScalar(node)) {
-    const r = extractRange(lineCounter, node.range);
     if (node.value === 'read-all') {
-      entries.push({ scope: '*', level: 'read', ...r });
+      entries.push({ scope: '*', level: 'read' });
     } else if (node.value === 'write-all') {
-      entries.push({ scope: '*', level: 'write', ...r });
+      entries.push({ scope: '*', level: 'write' });
     }
     return entries;
   }
@@ -137,8 +131,7 @@ function collectRequiredPermissions(
       if (isScalar(item.key) && typeof item.key.value === 'string' && isScalar(item.value)) {
         const level = parsePermissionLevel(item.value.value);
         if (level && level !== 'none') {
-          const r = extractRange(lineCounter, item.key.range);
-          entries.push({ scope: item.key.value, level, ...r });
+          entries.push({ scope: item.key.value, level });
         }
       }
     }
@@ -153,9 +146,9 @@ function collectRequiredPermissions(
  * 1. Reusable workflow job permissions: when a caller job or workflow restricts
  *    `permissions`, the called workflow (top-level and jobs) cannot request higher
  *    permissions than what the caller allows.
- * 2. Self-consistency in a workflow: when a workflow defines top-level `permissions`,
- *    any job inside the same workflow that overrides `permissions` and uses
- *    `actions/checkout` (without a custom `token`) must retain at least `contents: read`.
+ * 2. Checkout with `contents: none`: when effective job permissions (from job-level
+ *    or workflow-level `permissions`) restrict `contents` to `none`, any step using
+ *    `actions/checkout` without a custom `token` will fail.
  */
 export async function validatePermissions(
   filePath: string,
@@ -242,8 +235,8 @@ export async function validatePermissions(
       }
     }
 
-    // Check 2: Job overriding permissions to contents: none while using actions/checkout without custom token
-    if (jobPerms && getEffectiveLevel(jobPerms, 'contents') === 'none' && isSeq(stepsNode)) {
+    // Check 2: Effective permissions restrict contents to none while using actions/checkout without custom token
+    if (effectiveCallerPerms && getEffectiveLevel(effectiveCallerPerms, 'contents') === 'none' && isSeq(stepsNode)) {
       for (const step of stepsNode.items) {
         if (!isMap(step)) {
           continue;
@@ -268,12 +261,12 @@ export async function validatePermissions(
           }
         }
 
-        if (stepUses?.startsWith('actions/checkout@') && !hasCustomToken) {
+        if (stepUses?.toLowerCase().startsWith('actions/checkout@') && !hasCustomToken) {
           const r = extractRange(lineCounter, stepUsesRange);
           diagnostics.push({
             filePath,
             message:
-              "Step uses 'actions/checkout' without a custom token, but job permissions restrict 'contents' to 'none'. Add 'contents: read' to job permissions.",
+              "Step uses 'actions/checkout' without a custom token, but effective permissions restrict 'contents' to 'none'. Add 'contents: read' to permissions.",
             ...r,
             severity: 'error',
             code: 'insufficient-job-permissions',
@@ -299,8 +292,7 @@ function checkCalledWorkflowPermissions(
   calledContent: string,
 ): FormattedDiagnostic[] {
   const diagnostics: FormattedDiagnostic[] = [];
-  const calledLineCounter = new LineCounter();
-  const calledDoc = parseDocument(calledContent, { lineCounter: calledLineCounter });
+  const calledDoc = parseDocument(calledContent);
   if (!isMap(calledDoc.contents)) {
     return diagnostics;
   }
@@ -312,7 +304,7 @@ function checkCalledWorkflowPermissions(
       continue;
     }
     if (item.key.value === 'permissions') {
-      requiredEntries.push(...collectRequiredPermissions(item.value, calledLineCounter));
+      requiredEntries.push(...collectRequiredPermissions(item.value));
     } else if (item.key.value === 'jobs' && isMap(item.value)) {
       for (const calledJob of item.value.items) {
         if (!isMap(calledJob.value)) {
@@ -320,7 +312,7 @@ function checkCalledWorkflowPermissions(
         }
         for (const prop of calledJob.value.items) {
           if (isScalar(prop.key) && prop.key.value === 'permissions') {
-            requiredEntries.push(...collectRequiredPermissions(prop.value, calledLineCounter));
+            requiredEntries.push(...collectRequiredPermissions(prop.value));
           }
         }
       }

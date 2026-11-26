@@ -68,26 +68,40 @@ function findDefaultFiles(cwd: string = process.cwd()): string[] {
 }
 
 async function main() {
-  const { values, positionals } = parseArgs({
-    args: process.argv.slice(2),
-    options: {
-      format: {
-        type: 'string',
+  let values: {
+    format?: string | undefined;
+    offline?: boolean | undefined;
+    help?: boolean | undefined;
+    version?: boolean | undefined;
+  };
+  let positionals: string[];
+
+  try {
+    ({ values, positionals } = parseArgs({
+      args: process.argv.slice(2),
+      options: {
+        format: {
+          type: 'string',
+        },
+        offline: {
+          type: 'boolean',
+        },
+        help: {
+          type: 'boolean',
+          short: 'h',
+        },
+        version: {
+          type: 'boolean',
+          short: 'v',
+        },
       },
-      offline: {
-        type: 'boolean',
-      },
-      help: {
-        type: 'boolean',
-        short: 'h',
-      },
-      version: {
-        type: 'boolean',
-        short: 'v',
-      },
-    },
-    allowPositionals: true,
-  });
+      allowPositionals: true,
+    }));
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(`Error: ${message}\nRun 'ghadiag --help' for usage.`);
+    process.exit(1);
+  }
 
   if (values.help) {
     console.log(HELP_TEXT);
@@ -110,7 +124,11 @@ async function main() {
   if (targetFiles.length === 0) {
     targetFiles = findDefaultFiles();
     if (targetFiles.length === 0) {
-      console.log('No workflow or action files found to validate.');
+      if (format === 'json') {
+        console.log('[]');
+      } else {
+        console.log('No workflow or action files found to validate.');
+      }
       process.exit(0);
     }
   }
@@ -153,9 +171,11 @@ async function main() {
 
   let totalErrors = 0;
   let totalWarnings = 0;
+  let totalDiagnostics = 0;
 
   for (const result of results) {
     for (const diag of result.diagnostics) {
+      totalDiagnostics++;
       if (diag.severity === 'error') {
         totalErrors++;
       } else if (diag.severity === 'warning') {
@@ -171,7 +191,7 @@ async function main() {
   if (format === 'json') {
     console.log(JSON.stringify(results, null, 2));
   } else if (format === 'human') {
-    const prefix = totalErrors > 0 || totalWarnings > 0 ? '\n' : '';
+    const prefix = totalDiagnostics > 0 ? '\n' : '';
     console.log(
       `${prefix}Validated ${targetFiles.length} file(s): ${totalErrors} error(s), ${totalWarnings} warning(s)`,
     );

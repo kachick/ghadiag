@@ -1,24 +1,28 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { resolve } from 'node:path';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
+import packageJson from '../package.json' with { type: 'json' };
 
 const CLI_PATH = resolve(process.cwd(), 'src/cli.ts');
 const VALID_FIXTURE = resolve(process.cwd(), '__tests__/fixtures/valid.yml');
 const INVALID_FIXTURE = resolve(process.cwd(), '__tests__/fixtures/invalid.yml');
 const ACTION_FIXTURE = resolve(process.cwd(), '__tests__/fixtures/action.yml');
 
-function runCli(args: string[], options: { stdio?: ('ignore' | 'pipe')[] } = {}) {
+function runCli(args: string[], options: { cwd?: string; stdio?: ('ignore' | 'pipe')[] } = {}) {
   return execFileSync('pnpm', ['exec', 'tsx', CLI_PATH, ...args], {
     encoding: 'utf8',
+    cwd: options.cwd,
     stdio: options.stdio ?? 'pipe',
   });
 }
 
 describe('CLI executable', () => {
-  it('exits with 0 on valid workflow', () => {
-    const stdout = runCli([VALID_FIXTURE]);
-    assert.equal(stdout.trim(), 'Validated 1 file(s): 0 error(s), 0 warning(s)');
+  it('exits with 0 on valid workflow and action fixtures', () => {
+    const stdout = runCli(['--offline', VALID_FIXTURE, ACTION_FIXTURE]);
+    assert.equal(stdout.trim(), 'Validated 2 file(s): 0 error(s), 0 warning(s)');
   });
 
   it('discovers default workflow files with relative paths when no arguments are passed', () => {
@@ -27,20 +31,20 @@ describe('CLI executable', () => {
     assert.ok(parsed.some((r) => r.filePath === '.github/workflows/ci.yml' && r.isValid));
   });
 
-  it('exits with 0 on valid action fixture', () => {
-    const stdout = runCli([ACTION_FIXTURE]);
-    assert.ok(stdout.includes('0 error(s), 0 warning(s)'));
-  });
-
-  it('runs with --offline flag', () => {
-    const stdout = runCli(['--offline', VALID_FIXTURE]);
-    assert.ok(stdout.includes('0 error(s), 0 warning(s)'));
+  it('outputs empty JSON array when no default files exist with --format=json', () => {
+    const emptyDir = mkdtempSync(join(tmpdir(), 'ghadiag-empty-'));
+    try {
+      const stdout = runCli(['--offline', '--format=json'], { cwd: emptyDir });
+      assert.deepEqual(JSON.parse(stdout), []);
+    } finally {
+      rmSync(emptyDir, { recursive: true, force: true });
+    }
   });
 
   it('exits with 1 on invalid workflow', () => {
     assert.throws(
       () => {
-        runCli([INVALID_FIXTURE], { stdio: ['ignore', 'pipe', 'pipe'] });
+        runCli(['--offline', INVALID_FIXTURE], { stdio: ['ignore', 'pipe', 'pipe'] });
       },
       (err: unknown) => {
         const error = err as { status: number; stderr: string };
@@ -51,10 +55,10 @@ describe('CLI executable', () => {
     );
   });
 
-  it('rejects unsupported format with exit status 1', () => {
+  it('rejects unsupported format and unknown flags with exit status 1', () => {
     assert.throws(
       () => {
-        runCli(['--format=gha', VALID_FIXTURE], { stdio: ['ignore', 'pipe', 'pipe'] });
+        runCli(['--offline', '--format=gha', VALID_FIXTURE], { stdio: ['ignore', 'pipe', 'pipe'] });
       },
       (err: unknown) => {
         const error = err as { status: number; stderr: string };
@@ -63,12 +67,30 @@ describe('CLI executable', () => {
         return true;
       },
     );
+
+    assert.throws(
+      () => {
+        runCli(['--unknown-flag'], { stdio: ['ignore', 'pipe', 'pipe'] });
+      },
+      (err: unknown) => {
+        const error = err as { status: number; stderr: string };
+        assert.equal(error.status, 1);
+        assert.ok(error.stderr.includes('Error:'));
+        assert.ok(!error.stderr.includes('Unexpected error:'));
+        return true;
+      },
+    );
+  });
+
+  it('prints help and version', () => {
+    assert.ok(runCli(['--help']).includes('Usage:'));
+    assert.equal(runCli(['--version']).trim(), packageJson.version);
   });
 
   it('outputs JSON format with --format=json', () => {
     assert.throws(
       () => {
-        runCli(['--format=json', INVALID_FIXTURE], { stdio: ['ignore', 'pipe', 'pipe'] });
+        runCli(['--offline', '--format=json', INVALID_FIXTURE], { stdio: ['ignore', 'pipe', 'pipe'] });
       },
       (err: unknown) => {
         const error = err as { status: number; stdout: string };

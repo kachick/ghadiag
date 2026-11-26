@@ -93,7 +93,7 @@ Invalid workflows and actions get rejected by GitHub before starting any checks.
 While `ghadiag` primarily acts as a thin wrapper around `@actions/languageservice`, it also includes a few extra checks that are not yet implemented upstream (and are not intended to grow into a large custom rule set):
 
 - **Reusable workflow permission limits**: Checks that a reusable workflow (top-level or jobs) does not request higher `permissions` than what the caller job or workflow allows, preventing startup failures on GitHub.
-- **Job `permissions` overrides with `actions/checkout`**: Checks that when a job overrides `permissions` and omits `contents: read` (resulting in `contents: none`), it does not run `actions/checkout` without a custom `token`.
+- **Checkout with `contents: none`**: Checks that when effective job `permissions` (from workflow-level or job-level settings) restrict `contents` to `none`, the job does not run `actions/checkout` without a custom `token`.
 
 ## Sunset Plan
 

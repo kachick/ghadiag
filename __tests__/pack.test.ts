@@ -24,14 +24,14 @@ describe('Packaged distribution', () => {
   });
 
   it('runs successfully with node without tsx wrapper', () => {
-    const stdout = execFileSync('node', [DIST_CLI_PATH, VALID_FIXTURE], { encoding: 'utf8' });
+    const stdout = execFileSync('node', [DIST_CLI_PATH, '--offline', VALID_FIXTURE], { encoding: 'utf8' });
     assert.ok(stdout.includes('0 error(s), 0 warning(s)'));
   });
 
   it('exits with error on invalid fixture using node', () => {
     assert.throws(
       () => {
-        execFileSync('node', [DIST_CLI_PATH, INVALID_FIXTURE], { stdio: ['ignore', 'pipe', 'pipe'] });
+        execFileSync('node', [DIST_CLI_PATH, '--offline', INVALID_FIXTURE], { stdio: ['ignore', 'pipe', 'pipe'] });
       },
       (err: unknown) => {
         const error = err as { status: number; stderr: string };

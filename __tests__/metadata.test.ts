@@ -15,12 +15,16 @@ inputs:
 
     const customFetch: typeof fetch = async (input, init) => {
       const url = String(input);
-      assert.ok(url.includes('https://api.github.com/repos/sample-owner/sample-repo/contents/action.yml?ref=v1'));
+      assert.equal(
+        url,
+        'https://api.github.com/repos/sample-owner/sample-repo/contents/sub%20dir/action.yml?ref=v1%2Fbeta',
+      );
       const headers = init?.headers as Record<string, string>;
       assert.equal(headers['Authorization'], 'Bearer test-token');
+      assert.equal(headers['Accept'], 'application/vnd.github.raw+json');
       return new Response(yamlContent, {
         status: 200,
-        headers: { 'Content-Type': 'application/vnd.github.raw+yaml' },
+        headers: { 'Content-Type': 'application/vnd.github.raw+json' },
       });
     };
 
@@ -32,7 +36,8 @@ inputs:
     const metadata = await provider.fetchActionMetadata({
       owner: 'sample-owner',
       name: 'sample-repo',
-      ref: 'v1',
+      path: 'sub dir',
+      ref: 'v1/beta',
     });
 
     assert.ok(metadata);
@@ -140,9 +145,19 @@ jobs:
   });
 
   it('resolves local file references from disk via createFileProvider', async () => {
-    const fileProvider = createFileProvider();
+    const fileProvider = createFileProvider({ offline: true });
     const file = await fileProvider.getFileContent({ path: '__tests__/fixtures/valid.yml' });
     assert.equal(file.name, '__tests__/fixtures/valid.yml');
     assert.ok(file.content.includes('jobs:'));
+
+    await assert.rejects(
+      fileProvider.getFileContent({
+        owner: 'sample-owner',
+        repository: 'sample-repo',
+        path: '.github/workflows/reusable.yml',
+        version: 'main',
+      }),
+      /offline mode/,
+    );
   });
 });
