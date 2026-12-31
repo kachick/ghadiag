@@ -32,4 +32,5 @@ await Promise.all([
   run('typos', typosTargets),
   run('betterleaks', ['dir', '.', '--config', '.betterleaks.toml']),
   run('zizmor', ['--pedantic', '.']),
+  run('gh-actions-lock', ['--verify']),
 ]);

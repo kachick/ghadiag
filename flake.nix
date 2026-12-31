@@ -99,6 +99,7 @@
                 dprint
                 typos
                 zizmor
+                gh-actions-lock
 
                 gh
                 jq
